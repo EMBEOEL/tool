@@ -20,23 +20,33 @@ Ein CLI-Tool zum **Bereinigen und Reparieren** von Ubuntu-/Debian-Systemen – m
 
 ## Installation
 
+Mit dem Installationsprogramm – es legt einen Eintrag im Anwendungsmenü an („Linux Doctor"):
+
 ```bash
 git clone https://github.com/EMBEOEL/tool.git
 cd tool
-chmod +x linux-doctor.sh
-sudo ./linux-doctor.sh
+./install.sh
 ```
+
+- Ohne `sudo` wird benutzerweit nach `~/.local` installiert (Menüeintrag inklusive)
+- Mit `sudo ./install.sh` systemweit nach `/usr/local`
+- Deinstallation: `./install.sh --uninstall`
 
 ## Nutzung
 
+Anwendungsmenü → **Linux Doctor**, oder in der Kommandozeile:
+
 ```bash
-sudo ./linux-doctor.sh            # interaktives Menü
-sudo ./linux-doctor.sh --yes      # Rückfragen automatisch bestätigen
-sudo ./linux-doctor.sh --dry-run  # nur anzeigen, was getan würde
-./linux-doctor.sh --help          # Hilfe
+linux-doctor            # interaktives Menü
+linux-doctor-gui        # GUI
+sudo ./linux-doctor.sh  # direkt aus dem Repository-Ordner
 ```
 
-Ohne `sudo` startet das Tool automatisch mit `sudo` neu.
+Nützliche Optionen: `--yes` (Rückfragen automatisch bestätigen), `--dry-run` (nur anzeigen, was getan würde), `--help`.
+
+### Aktualisieren
+
+Über den Button **„⟳ Aktualisieren"** oben rechts in der GUI – er zieht die neueste Version per `git pull` und bietet einen Neustart an. Das funktioniert, weil die Installation als Git-Repository geklont wird.
 
 ### GUI (Tkinter)
 

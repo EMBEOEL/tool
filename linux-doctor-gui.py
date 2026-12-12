@@ -39,6 +39,7 @@ class LinuxDoctorApp:
         self.root = root
         self.queue: queue.Queue = queue.Queue()
         self.proc = None
+        self.restart_after = False
         self.buttons = []
 
         root.title("Linux Doctor – Ubuntu/Debian bereinigen & reparieren")
@@ -58,6 +59,10 @@ class LinuxDoctorApp:
         ttk.Checkbutton(
             header, text="Nur anzeigen (Dry-Run)", variable=self.dry_run_var
         ).pack(side="right")
+        self.update_button = ttk.Button(
+            header, text="⟳ Aktualisieren", command=self.update_app
+        )
+        self.update_button.pack(side="right", padx=(0, 12))
 
         body = ttk.Frame(self.root, padding=(10, 0, 10, 5))
         body.pack(fill="both", expand=True)
@@ -86,6 +91,7 @@ class LinuxDoctorApp:
         )
         maintenance.pack(fill="x", pady=2)
         self.buttons.append(maintenance)
+        self.buttons.append(self.update_button)
 
         log_frame = ttk.LabelFrame(body, text="Protokoll", padding=5)
         log_frame.pack(side="right", fill="both", expand=True)
@@ -160,6 +166,45 @@ class LinuxDoctorApp:
             self.status_var.set("Fehler beim Start")
             messagebox.showerror("Fehler", f"Aktion konnte nicht gestartet werden:\n{error}")
             return
+        self.restart_after = False
+        threading.Thread(target=self.drain, args=(self.proc,), daemon=True).start()
+
+    def update_app(self):
+        if self.proc and self.proc.poll() is None:
+            messagebox.showwarning("Läuft bereits", "Es läuft bereits eine Aktion.")
+            return
+        repo = SCRIPT.parent
+        if not (repo / ".git").exists():
+            messagebox.showinfo(
+                "Update nicht verfügbar",
+                "Diese Installation wurde ohne Git-Repository eingerichtet.\n"
+                "Bitte neu installieren:\n\n./install.sh",
+            )
+            return
+        git = shutil.which("git")
+        if not git:
+            messagebox.showerror("Git fehlt", "git wurde nicht gefunden – Update nicht möglich.")
+            return
+        command = [git, "-C", str(repo), "pull", "--ff-only"]
+        if os.geteuid() != 0 and not os.access(repo, os.W_OK) and shutil.which("pkexec"):
+            command = ["pkexec"] + command
+        self.restart_after = True
+        self.set_buttons(False)
+        self.status_var.set("Suche nach Updates …")
+        self.log("\n" + "─" * 60 + f"\n$ {' '.join(command)}\n")
+        try:
+            self.proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as error:
+            self.set_buttons(True)
+            self.status_var.set("Fehler beim Start")
+            messagebox.showerror("Fehler", f"Update konnte nicht gestartet werden:\n{error}")
+            return
         threading.Thread(target=self.drain, args=(self.proc,), daemon=True).start()
 
     def drain(self, proc):
@@ -173,6 +218,10 @@ class LinuxDoctorApp:
                 item = self.queue.get_nowait()
                 if item is None:
                     exit_code = self.proc.wait() if self.proc else 0
+                    was_update = self.restart_after
+                    self.restart_after = False
+                    if was_update and exit_code == 0 and self.ask_restart():
+                        return
                     self.status_var.set(
                         f"Fertig (Exit-Code {exit_code})"
                         if exit_code == 0
@@ -184,6 +233,18 @@ class LinuxDoctorApp:
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
+
+    def ask_restart(self):
+        self.status_var.set("Update abgeschlossen")
+        self.set_buttons(True)
+        if not messagebox.askyesno(
+            "Update abgeschlossen",
+            "Linux Doctor wurde aktualisiert.\n\nAnwendung jetzt neu starten?",
+        ):
+            return False
+        self.root.destroy()
+        os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
+        return True
 
     def on_close(self):
         if self.proc and self.proc.poll() is None:
