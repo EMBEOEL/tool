@@ -229,7 +229,7 @@ action_old_kernels() {
   log "  Laufender Kernel: ${running} (bleibt erhalten)"
 
   local installed current_version newest others
-  installed=$(dpkg-query -W -f='${Package}\n' 'linux-image-[0-9]*' 2>/dev/null | sed 's/^linux-image-//' | sort -uV)
+  installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null | awk '$1 ~ /^ii/ {print $2}' | sed 's/^linux-image-//' | sort -uV || true)
   if [[ -z "${installed}" ]]; then
     ok "Keine zusätzlichen Kernel installiert"
     return 0
@@ -242,14 +242,34 @@ action_old_kernels() {
     ok "Keine alten Kernel zum Entfernen"
     return 0
   fi
-  warn "Folgende Kernel-Versionen werden entfernt (zuletzt installierter bleibt als Fallback):"
+  warn "Folgende installierte Kernel-Versionen werden entfernt (zuletzt installierter bleibt als Fallback):"
   echo "${others}" | sed 's/^/    - linux-image-/' | tee -a "${LOG_FILE}"
   if confirm; then
+    local version base before=${FAILED}
+    local -a pkgs
+    local removed=false
     for version in ${others}; do
-      run apt-get purge -y "linux-image-${version}" "linux-headers-${version}" "linux-modules-${version}" 2>/dev/null || true
+      pkgs=()
+      for base in "linux-image-${version}" "linux-headers-${version}" "linux-headers-${version%-*}" "linux-modules-${version}" "linux-modules-extra-${version}"; do
+        if dpkg-query -W -f='${db:Status-Abbrev}' "${base}" 2>/dev/null | grep -q '^ii'; then
+          pkgs+=("${base}")
+        fi
+      done
+      if (( ${#pkgs[@]} > 0 )); then
+        run apt-get purge -y "${pkgs[@]}"
+        removed=true
+      else
+        log "  nichts installiert für ${version} – übersprungen"
+      fi
     done
-    run update-grub
-    ok "Alte Kernel entfernt, GRUB aktualisiert"
+    if ${removed}; then
+      run update-grub
+    fi
+    if (( FAILED == before )); then
+      ok "Alte Kernel entfernt, GRUB aktualisiert"
+    else
+      warn "Einige Kernel konnten nicht entfernt werden – Details oben"
+    fi
   fi
 }
 
