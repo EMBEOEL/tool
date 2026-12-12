@@ -38,6 +38,25 @@ sudo ./linux-doctor.sh --dry-run  # nur anzeigen, was getan würde
 
 Ohne `sudo` startet das Tool automatisch mit `sudo` neu.
 
+### GUI (Tkinter)
+
+Zusätzlich gibt es eine grafische Oberfläche mit Buttons für jede Aktion, Protokoll-Fenster und Dry-Run-Schalter:
+
+```bash
+python3 linux-doctor-gui.py
+```
+
+Die GUI startet einzelne Aktionen über `pkexec` (grafischer Passwort-Dialog) bzw. `sudo`. Voraussetzung: `python3-tk` (auf Ubuntu meist vorinstalliert, sonst: `sudo apt install python3-tk`).
+
+### Einzelne Aktion per Kommandozeile
+
+```bash
+sudo ./linux-doctor.sh --action status
+sudo ./linux-doctor.sh --action apt-clean --yes
+```
+
+Verfügbare Aktionen: `status`, `apt-update`, `apt-clean`, `autoremove`, `purge-configs`, `old-kernels`, `journal`, `user-cache`, `fix-broken`, `services`, `upgrade`, `maintenance`.
+
 ## Voraussetzungen
 
 - Ubuntu oder Debian (andere Debian-Derivate meist kompatibel)

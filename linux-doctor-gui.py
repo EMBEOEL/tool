@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Linux Doctor GUI – Tkinter-Oberfläche für linux-doctor.sh (Ubuntu/Debian)."""
+
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox, scrolledtext, ttk
+
+SCRIPT = Path(__file__).resolve().parent / "linux-doctor.sh"
+
+GROUPS = [
+    ("Status", [
+        ("System-Status anzeigen", "status", False),
+    ]),
+    ("Bereinigen", [
+        ("Paket-Cache leeren", "apt-clean", True),
+        ("Nicht benötigte Pakete entfernen", "autoremove", True),
+        ("Restkonfigurationen entfernen", "purge-configs", True),
+        ("Alte Kernel entfernen", "old-kernels", True),
+        ("Systemd-Journal kürzen", "journal", True),
+        ("Nutzer-Caches & Thumbnails leeren", "user-cache", True),
+    ]),
+    ("Reparieren & Aktualisieren", [
+        ("Beschädigte Pakete reparieren", "fix-broken", True),
+        ("Fehlgeschlagene Dienste neu starten", "services", True),
+        ("Paketquellen aktualisieren", "apt-update", False),
+        ("System aktualisieren", "upgrade", True),
+    ]),
+]
+
+
+class LinuxDoctorApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.queue: queue.Queue = queue.Queue()
+        self.proc = None
+        self.buttons = []
+
+        root.title("Linux Doctor – Ubuntu/Debian bereinigen & reparieren")
+        root.geometry("960x640")
+        root.minsize(760, 500)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        self.build_ui()
+        self.log(f"Linux Doctor bereit.\nSkript: {SCRIPT}\n")
+        root.after(100, self.poll)
+
+    def build_ui(self):
+        header = ttk.Frame(self.root, padding=10)
+        header.pack(fill="x")
+        ttk.Label(header, text="Linux Doctor", font=("Segoe UI", 16, "bold")).pack(side="left")
+        self.dry_run_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            header, text="Nur anzeigen (Dry-Run)", variable=self.dry_run_var
+        ).pack(side="right")
+
+        body = ttk.Frame(self.root, padding=(10, 0, 10, 5))
+        body.pack(fill="both", expand=True)
+
+        panel = ttk.Frame(body)
+        panel.pack(side="left", fill="y", padx=(0, 10))
+        for title, actions in GROUPS:
+            ttk.Label(panel, text=title, font=("Segoe UI", 10, "bold")).pack(
+                anchor="w", pady=(10, 2)
+            )
+            for label, action, needs_confirm in actions:
+                button = ttk.Button(
+                    panel,
+                    text=label,
+                    width=34,
+                    command=lambda a=action, l=label, c=needs_confirm: self.run_action(a, l, c),
+                )
+                button.pack(fill="x", pady=2)
+                self.buttons.append(button)
+        ttk.Separator(panel).pack(fill="x", pady=10)
+        maintenance = ttk.Button(
+            panel,
+            text="⭮ Wartungslauf (alles der Reihe nach)",
+            width=34,
+            command=lambda: self.run_action("maintenance", "Wartungslauf", True),
+        )
+        maintenance.pack(fill="x", pady=2)
+        self.buttons.append(maintenance)
+
+        log_frame = ttk.LabelFrame(body, text="Protokoll", padding=5)
+        log_frame.pack(side="right", fill="both", expand=True)
+        self.log_text = scrolledtext.ScrolledText(
+            log_frame,
+            wrap="word",
+            font=("DejaVu Sans Mono", 9),
+            state="disabled",
+            bg="#1e1e1e",
+            fg="#d4d4d4",
+        )
+        self.log_text.pack(fill="both", expand=True)
+
+        self.status_var = tk.StringVar(value="Bereit")
+        ttk.Label(
+            self.root, textvariable=self.status_var, relief="sunken", anchor="w", padding=(6, 3)
+        ).pack(fill="x", side="bottom")
+
+    def log(self, text):
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text)
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def set_buttons(self, enabled):
+        state = "normal" if enabled else "disabled"
+        for button in self.buttons:
+            button.configure(state=state)
+
+    def root_command(self):
+        if os.geteuid() == 0:
+            return ["bash"]
+        if shutil.which("pkexec"):
+            return ["pkexec", "bash"]
+        return ["sudo", "bash"]
+
+    def run_action(self, action, label, needs_confirm):
+        if self.proc and self.proc.poll() is None:
+            messagebox.showwarning("Läuft bereits", "Es läuft bereits eine Aktion.")
+            return
+        if not SCRIPT.exists():
+            messagebox.showerror(
+                "Skript fehlt", f"linux-doctor.sh wurde nicht gefunden:\n{SCRIPT}"
+            )
+            return
+        dry_run = self.dry_run_var.get()
+        if needs_confirm and not dry_run and not messagebox.askyesno(
+            "Bestätigen",
+            f"'{label}' jetzt ausführen?\n\n"
+            "Es werden Änderungen am System vorgenommen. "
+            "Alle Schritte werden im Protokoll festgehalten.",
+        ):
+            return
+
+        command = self.root_command() + [str(SCRIPT), "--action", action, "--yes"]
+        if dry_run:
+            command.append("--dry-run")
+
+        self.set_buttons(False)
+        self.status_var.set(f"Läuft: {label} …")
+        self.log("\n" + "─" * 60 + f"\n$ {' '.join(command)}\n")
+        try:
+            self.proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as error:
+            self.set_buttons(True)
+            self.status_var.set("Fehler beim Start")
+            messagebox.showerror("Fehler", f"Aktion konnte nicht gestartet werden:\n{error}")
+            return
+        threading.Thread(target=self.drain, args=(self.proc,), daemon=True).start()
+
+    def drain(self, proc):
+        for line in proc.stdout:
+            self.queue.put(line)
+        self.queue.put(None)
+
+    def poll(self):
+        try:
+            while True:
+                item = self.queue.get_nowait()
+                if item is None:
+                    exit_code = self.proc.wait() if self.proc else 0
+                    self.status_var.set(
+                        f"Fertig (Exit-Code {exit_code})"
+                        if exit_code == 0
+                        else f"Beendet mit Fehlern (Exit-Code {exit_code})"
+                    )
+                    self.set_buttons(True)
+                else:
+                    self.log(item)
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
+
+    def on_close(self):
+        if self.proc and self.proc.poll() is None:
+            if not messagebox.askyesno(
+                "Läuft noch", "Eine Aktion läuft noch. Trotzdem beenden?"
+            ):
+                return
+            self.proc.terminate()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    LinuxDoctorApp(root)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
