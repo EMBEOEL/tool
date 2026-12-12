@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+#
+# linux-doctor.sh – Bereinigung und Reparatur für Ubuntu/Debian-Systeme
+#
+set -euo pipefail
+
+VERSION="1.0.0"
+DRY_RUN=false
+ASSUME_YES=false
+LOG_FILE=""
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[1;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+usage() {
+  cat <<EOF
+linux-doctor v${VERSION} – Linux bereinigen und reparieren (Ubuntu/Debian)
+
+Usage: linux-doctor.sh [OPTIONEN]
+
+Optionen:
+  -y, --yes       Alle Rückfragen automatisch mit Ja beantworten
+  -n, --dry-run   Nur anzeigen, was getan würde, ohne Änderungen
+  -v, --version   Version anzeigen
+  -h, --help      Diese Hilfe anzeigen
+
+Ohne Optionen startet das interaktive Menü.
+EOF
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    -y|--yes) ASSUME_YES=true ;;
+    -n|--dry-run) DRY_RUN=true ;;
+    -v|--version) echo "linux-doctor v${VERSION}"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unbekannte Option: $arg" >&2; usage; exit 1 ;;
+  esac
+done
+
+require_root() {
+  if [[ ${EUID} -ne 0 ]]; then
+    echo -e "${YELLOW}Root-Rechte werden benötigt – starte mit sudo neu …${NC}"
+    exec sudo bash "$0" "$@"
+  fi
+}
+
+init_log() {
+  LOG_FILE="/tmp/linux-doctor-$(date +%Y%m%d-%H%M%S).log"
+  touch "${LOG_FILE}"
+  chmod 600 "${LOG_FILE}"
+}
+
+log() {
+  echo -e "$1" | tee -a "${LOG_FILE}"
+}
+
+step() {
+  log "\n${BOLD}${BLUE}==>${NC} ${BOLD}$1${NC}"
+}
+
+ok() {
+  log "  ${GREEN}✔${NC} $1"
+}
+
+warn() {
+  log "  ${YELLOW}!${NC} $1"
+}
+
+fail() {
+  log "  ${RED}✘${NC} $1"
+}
+
+FAILED=0
+
+run() {
+  if ${DRY_RUN}; then
+    log "  ${CYAN}[DRY-RUN]${NC} $*"
+    return 0
+  fi
+  log "  \$ $*"
+  set +e
+  "$@" 2>&1 | tee -a "${LOG_FILE}"
+  local rc=${PIPESTATUS[0]}
+  set -e
+  if (( rc != 0 )); then
+    warn "Befehl fehlgeschlagen (Exit ${rc}): $*"
+    FAILED=$((FAILED + 1))
+  fi
+  return 0
+}
+
+confirm() {
+  ${ASSUME_YES} && return 0
+  local answer
+  read -r -p "  Fortfahren? [j/N] " answer
+  [[ "${answer}" =~ ^[JjYy]$ ]]
+}
+
+# ---------------------------------------------------------------- Aktionen --
+
+action_status() {
+  step "System-Status"
+  log "  Kernel : $(uname -r)"
+  log "  Uptime : $(uptime -p 2>/dev/null || echo 'unbekannt')"
+  log "  Speicher: $(free -h | awk '/^Mem:/ {print $3 " / " $2 " belegt"}')"
+
+  local disk
+  disk=$(df -h / | awk 'NR==2 {print $5}')
+  log "  Root-Dateisystem: ${disk} belegt"
+  if [[ "$(df / | awk 'NR==2 {print int($5)}')" -ge 90 ]]; then
+    warn "Wenig Speicherplatz auf / – Bereinigung empfohlen!"
+  fi
+
+  local broken
+  broken=$(dpkg --audit 2>/dev/null | wc -l)
+  if [[ "${broken}" -gt 0 ]]; then
+    fail "${broken} Zeilen Paketprobleme gefunden (Punkt 4: Reparatur)"
+  else
+    ok "Keine beschädigten Pakete"
+  fi
+
+  local failed
+  failed=$(systemctl list-units --state=failed --no-legend --no-pager 2>/dev/null | wc -l || true)
+  if [[ "${failed}" -gt 0 ]]; then
+    fail "${failed} fehlgeschlagene Dienste (Punkt 10)"
+  else
+    ok "Keine fehlgeschlagenen Dienste"
+  fi
+
+  local upgradable
+  upgradable=$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l || true)
+  log "  Aktualisierbare Pakete: ${upgradable}"
+}
+
+action_apt_update() {
+  step "Paketquellen aktualisieren"
+  run apt-get update
+  ok "Paketquellen aktualisiert"
+}
+
+action_apt_clean() {
+  step "Paket-Cache leeren (apt clean)"
+  local size
+  size=$(du -sh /var/cache/apt/archives 2>/dev/null | cut -f1)
+  log "  Belegter Cache: ${size}"
+  if confirm; then
+    run apt-get clean
+    ok "Paket-Cache geleert"
+  fi
+}
+
+action_autoremove() {
+  step "Nicht mehr benötigte Pakete entfernen"
+  local count
+  count=$(apt-get -s autoremove 2>/dev/null | grep -c '^Remv ' || true)
+  if [[ "${count}" -eq 0 ]]; then
+    ok "Keine Pakete zum Entfernen"
+    return 0
+  fi
+  log "  ${count} Pakete können entfernt werden:"
+  apt-get -s autoremove 2>/dev/null | grep '^Remv ' | awk '{print "    - " $2}' | tee -a "${LOG_FILE}"
+  if confirm; then
+    run apt-get autoremove --purge -y
+    ok "Nicht benötigte Pakete entfernt"
+  fi
+}
+
+action_fix_broken() {
+  step "Beschädigte Pakete reparieren"
+  if dpkg --audit 2>/dev/null | grep -q .; then
+    warn "Offene Paketprobleme:"
+    dpkg --audit 2>/dev/null | head -n 20 | sed 's/^/    /' | tee -a "${LOG_FILE}"
+  else
+    ok "dpkg meldet keine unvollständigen Pakete"
+  fi
+  if confirm; then
+    run dpkg --configure -a
+    run apt-get install -f -y
+    run apt-get check
+    ok "Reparatur abgeschlossen"
+  fi
+}
+
+action_purge_configs() {
+  step "Restkonfigurationen entferneter Pakete bereinigen"
+  local residuals
+  residuals=$(dpkg -l | awk '/^rc/ {print $2}')
+  if [[ -z "${residuals}" ]]; then
+    ok "Keine Restkonfigurationen vorhanden"
+    return 0
+  fi
+  local count
+  count=$(echo "${residuals}" | wc -l)
+  log "  ${count} Pakete mit Restkonfiguration:"
+  echo "${residuals}" | head -n 15 | sed 's/^/    - /' | tee -a "${LOG_FILE}"
+  if (( count > 15 )); then log "    … und $((count - 15)) weitere"; fi
+  if confirm; then
+    if ${DRY_RUN}; then
+      log "  ${CYAN}[DRY-RUN]${NC} \$ xargs apt-get purge -y"
+    else
+      echo "${residuals}" | xargs apt-get purge -y
+    fi
+    ok "Restkonfigurationen entfernt"
+  fi
+}
+
+action_old_kernels() {
+  step "Alte Kernel entfernen"
+  local running
+  running="$(uname -r)"
+  log "  Laufender Kernel: ${running} (bleibt erhalten)"
+
+  local installed current_version keep newest others
+  installed=$(dpkg-query -W -f='${Package}\n' 'linux-image-[0-9]*' 2>/dev/null | sed 's/^linux-image-//' | sort -uV)
+  if [[ -z "${installed}" ]]; then
+    ok "Keine zusätzlichen Kernel installiert"
+    return 0
+  fi
+  current_version="${running%-*}"
+  keep="${running%%-*}"
+  newest=$(echo "${installed}" | grep -v "^${current_version}" | sort -uV | tail -n 1 || true)
+  others=$(echo "${installed}" | grep -v "^${current_version}" | grep -v "^${newest}" || true)
+
+  if [[ -z "${others}" ]]; then
+    ok "Keine alten Kernel zum Entfernen"
+    return 0
+  fi
+  warn "Folgende Kernel-Versionen werden entfernt (zuletzt installierter bleibt als Fallback):"
+  echo "${others}" | sed 's/^/    - linux-image-/' | tee -a "${LOG_FILE}"
+  if confirm; then
+    for version in ${others}; do
+      run apt-get purge -y "linux-image-${version}" "linux-headers-${version}" "linux-modules-${version}" 2>/dev/null || true
+    done
+    run update-grub
+    ok "Alte Kernel entfernt, GRUB aktualisiert"
+  fi
+}
+
+action_journal() {
+  step "Systemd-Journal kürzen"
+  local size
+  size=$(journalctl --disk-usage 2>/dev/null | grep -o '[0-9.]*[GMKT]iB' | head -n 1 || echo '?')
+  log "  Aktuelle Journal-Größe: ${size}"
+  if confirm; then
+    run journalctl --vacuum-size=100M
+    run journalctl --vacuum-time=14d
+    ok "Journal gekürzt"
+  fi
+}
+
+action_user_cache() {
+  step "Nutzer-Caches und Thumbnails leeren"
+  local user home
+  user="${SUDO_USER:-$USER}"
+  home=$(getent passwd "${user}" | cut -d: -f6)
+  if [[ ! -d "${home}" ]]; then home="${HOME}"; fi
+  log "  Nutzer: ${user} (${home})"
+  du -sh "${home}/.thumbnails" "${home}/.cache/thumbnails" 2>/dev/null | sed 's/^/  /' | tee -a "${LOG_FILE}" || true
+  log "  ~/.cache gesamt: $(du -sh "${home}/.cache" 2>/dev/null | cut -f1)"
+
+  if confirm; then
+    if ${DRY_RUN}; then
+      log "  ${CYAN}[DRY-RUN]${NC} Thumbnails und ~/.cache-Inhalte von ${user} leeren"
+    else
+      rm -rf "${home}/.thumbnails" "${home}/.cache/thumbnails"/* 2>/dev/null || true
+      find "${home}/.cache" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    fi
+    ok "Nutzer-Caches geleert"
+  fi
+}
+
+action_services() {
+  step "Fehlgeschlagene Dienste"
+  local failed
+  failed=$(systemctl list-units --state=failed --no-legend --no-pager 2>/dev/null)
+  if [[ -z "${failed}" ]]; then
+    ok "Keine fehlgeschlagenen Dienste"
+    return 0
+  fi
+  warn "Fehlgeschlagene Dienste:"
+  echo "${failed}" | sed 's/^/    /' | tee -a "${LOG_FILE}"
+  if confirm; then
+    echo "${failed}" | awk '{print $1}' | while read -r unit; do
+      run systemctl restart "${unit}"
+    done
+    ok "Neustartversuch abgeschlossen"
+  fi
+}
+
+action_upgrade() {
+  step "System aktualisieren (apt upgrade)"
+  run apt-get update
+  run apt-get upgrade -y
+  run apt-get autoremove -y
+  ok "System aktualisiert"
+}
+
+maintenance_run() {
+  log "\n${BOLD}===== Wartungslauf gestartet =====${NC}"
+  action_apt_update
+  action_fix_broken
+  action_apt_clean
+  action_autoremove
+  action_purge_configs
+  action_journal
+  action_user_cache
+  action_status
+  log "\n${BOLD}===== Wartungslauf beendet =====${NC}"
+  if (( FAILED > 0 )); then
+    warn "${FAILED} Befehle schlugen fehl – Details im Protokoll"
+  else
+    ok "Alle Schritte erfolgreich"
+  fi
+}
+
+menu() {
+  while true; do
+    clear 2>/dev/null || true
+    log "${BOLD}${BLUE}╔══════════════════════════════════════════╗${NC}"
+    log "${BOLD}${BLUE}║   Linux Doctor v${VERSION} – Ubuntu/Debian   ║${NC}"
+    log "${BOLD}${BLUE}╚══════════════════════════════════════════╝${NC}"
+    if ${DRY_RUN}; then warn "DRY-RUN-Modus: Es werden keine Änderungen ausgeführt"; fi
+    log ""
+    log "  ${BOLD}Status${NC}"
+    log "   1) System-Status anzeigen"
+    log ""
+    log "  ${BOLD}Bereinigen${NC}"
+    log "   2) Paket-Cache leeren (apt clean)"
+    log "   3) Nicht benötigte Pakete entfernen (autoremove)"
+    log "   4) Restkonfigurationen entfernen"
+    log "   5) Alte Kernel entfernen"
+    log "   6) Systemd-Journal kürzen"
+    log "   7) Nutzer-Caches & Thumbnails leeren"
+    log ""
+    log "  ${BOLD}Reparieren & Aktualisieren${NC}"
+    log "   8) Beschädigte Pakete reparieren"
+    log "   9) Fehlgeschlagene Dienste neu starten"
+    log "  10) Paketquellen aktualisieren (apt update)"
+    log "  11) System aktualisieren (apt upgrade)"
+    log ""
+    log "  12) ${BOLD}Wartungslauf: alles der Reihe nach${NC}"
+    log "   0) Beenden"
+    log ""
+    read -r -p "  Auswahl: " choice
+    case "${choice}" in
+      1) action_status ;;
+      2) action_apt_clean ;;
+      3) action_autoremove ;;
+      4) action_purge_configs ;;
+      5) action_old_kernels ;;
+      6) action_journal ;;
+      7) action_user_cache ;;
+      8) action_fix_broken ;;
+      9) action_services ;;
+      10) action_apt_update ;;
+      11) action_upgrade ;;
+      12) maintenance_run ;;
+      0) log "Protokoll: ${LOG_FILE}"; exit 0 ;;
+      *) warn "Ungültige Auswahl" ;;
+    esac
+    log ""
+    read -r -p "  <Enter> für das Menü …"
+  done
+}
+
+main() {
+  require_root
+  init_log
+  log "linux-doctor v${VERSION} – $(date)"
+  if ${DRY_RUN}; then warn "DRY-RUN-Modus aktiv"; fi
+  menu
+}
+
+main
