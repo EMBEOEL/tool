@@ -7,6 +7,7 @@ set -euo pipefail
 VERSION="1.0.0"
 DRY_RUN=false
 ASSUME_YES=false
+ACTION=""
 LOG_FILE=""
 
 RED='\033[0;31m'
@@ -24,22 +25,33 @@ linux-doctor v${VERSION} – Linux bereinigen und reparieren (Ubuntu/Debian)
 Usage: linux-doctor.sh [OPTIONEN]
 
 Optionen:
-  -y, --yes       Alle Rückfragen automatisch mit Ja beantworten
-  -n, --dry-run   Nur anzeigen, was getan würde, ohne Änderungen
-  -v, --version   Version anzeigen
-  -h, --help      Diese Hilfe anzeigen
+  -y, --yes          Alle Rückfragen automatisch mit Ja beantworten
+  -n, --dry-run      Nur anzeigen, was getan würde, ohne Änderungen
+      --action NAME  Einzelne Aktion ausführen und beenden (für Skripte/GUI)
+  -v, --version      Version anzeigen
+  -h, --help         Diese Hilfe anzeigen
+
+Aktionen für --action:
+  status | apt-update | apt-clean | autoremove | purge-configs |
+  old-kernels | journal | user-cache | fix-broken | services |
+  upgrade | maintenance
 
 Ohne Optionen startet das interaktive Menü.
 EOF
 }
 
-for arg in "$@"; do
-  case "$arg" in
-    -y|--yes) ASSUME_YES=true ;;
-    -n|--dry-run) DRY_RUN=true ;;
+ARGS=()
+while (("$#")); do
+  case "$1" in
+    -y|--yes) ASSUME_YES=true; ARGS+=("$1"); shift ;;
+    -n|--dry-run) DRY_RUN=true; ARGS+=("$1"); shift ;;
     -v|--version) echo "linux-doctor v${VERSION}"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "Unbekannte Option: $arg" >&2; usage; exit 1 ;;
+    --action)
+      if (( $# < 2 )); then echo "--action benötigt einen Namen" >&2; usage; exit 1; fi
+      ACTION="$2"; ARGS+=("--action" "$2"); shift 2 ;;
+    --action=*) ACTION="${1#*=}"; ARGS+=("$1"); shift ;;
+    *) echo "Unbekannte Option: $1" >&2; usage; exit 1 ;;
   esac
 done
 
@@ -47,7 +59,7 @@ done
 require_root() {
   if [[ ${EUID} -ne 0 ]]; then
     echo -e "${YELLOW}Root-Rechte werden benötigt – starte mit sudo neu …${NC}"
-    exec sudo bash "$0" "$@"
+    exec sudo bash "$0" "${ARGS[@]}"
   fi
 }
 init_log() {
@@ -256,7 +268,11 @@ action_journal() {
 action_user_cache() {
   step "Nutzer-Caches und Thumbnails leeren"
   local user home
-  user="${SUDO_USER:-$USER}"
+  user="${SUDO_USER:-}"
+  if [[ -z "${user}" && -n "${PKEXEC_UID:-}" ]]; then
+    user=$(getent passwd "${PKEXEC_UID}" | cut -d: -f1)
+  fi
+  user="${user:-$USER}"
   home=$(getent passwd "${user}" | cut -d: -f6)
   if [[ ! -d "${home}" ]]; then home="${HOME}"; fi
   log "  Nutzer: ${user} (${home})"
@@ -368,11 +384,35 @@ menu() {
   done
 }
 
+run_action() {
+  case "$1" in
+    status) action_status ;;
+    apt-update) action_apt_update ;;
+    apt-clean) action_apt_clean ;;
+    autoremove) action_autoremove ;;
+    purge-configs) action_purge_configs ;;
+    old-kernels) action_old_kernels ;;
+    journal) action_journal ;;
+    user-cache) action_user_cache ;;
+    fix-broken) action_fix_broken ;;
+    services) action_services ;;
+    upgrade) action_upgrade ;;
+    maintenance) maintenance_run ;;
+    *) echo "Unbekannte Aktion: $1 – siehe --help" >&2; return 1 ;;
+  esac
+}
+
 main() {
   require_root
   init_log
   log "linux-doctor v${VERSION} – $(date)"
   if ${DRY_RUN}; then warn "DRY-RUN-Modus aktiv"; fi
+  if [[ -n "${ACTION}" ]]; then
+    run_action "${ACTION}"
+    local rc=$?
+    log "Protokoll: ${LOG_FILE}"
+    exit "${rc}"
+  fi
   menu
 }
 
