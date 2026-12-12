@@ -216,7 +216,7 @@ action_old_kernels() {
   running="$(uname -r)"
   log "  Laufender Kernel: ${running} (bleibt erhalten)"
 
-  local installed current_version keep newest others
+  local installed current_version newest others
   installed=$(dpkg-query -W -f='${Package}\n' 'linux-image-[0-9]*' 2>/dev/null | sed 's/^linux-image-//' | sort -uV)
   if [[ -z "${installed}" ]]; then
     ok "Keine zusätzlichen Kernel installiert"
