@@ -43,13 +43,13 @@ for arg in "$@"; do
   esac
 done
 
+# shellcheck disable=SC2120
 require_root() {
   if [[ ${EUID} -ne 0 ]]; then
     echo -e "${YELLOW}Root-Rechte werden benötigt – starte mit sudo neu …${NC}"
     exec sudo bash "$0" "$@"
   fi
 }
-
 init_log() {
   LOG_FILE="/tmp/linux-doctor-$(date +%Y%m%d-%H%M%S).log"
   touch "${LOG_FILE}"
@@ -223,7 +223,6 @@ action_old_kernels() {
     return 0
   fi
   current_version="${running%-*}"
-  keep="${running%%-*}"
   newest=$(echo "${installed}" | grep -v "^${current_version}" | sort -uV | tail -n 1 || true)
   others=$(echo "${installed}" | grep -v "^${current_version}" | grep -v "^${newest}" || true)
 
