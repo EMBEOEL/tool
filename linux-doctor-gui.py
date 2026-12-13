@@ -50,8 +50,8 @@ class LinuxDoctorApp:
         self.buttons = []
 
         root.title("Linux Doctor – Ubuntu/Debian bereinigen & reparieren")
-        root.geometry("960x640")
-        root.minsize(760, 500)
+        root.geometry("1000x720")
+        root.minsize(760, 480)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.build_ui()
@@ -74,8 +74,33 @@ class LinuxDoctorApp:
         body = ttk.Frame(self.root, padding=(10, 0, 10, 5))
         body.pack(fill="both", expand=True)
 
-        panel = ttk.Frame(body)
-        panel.pack(side="left", fill="y", padx=(0, 10))
+        panel_canvas = tk.Canvas(body, highlightthickness=0)
+        panel_scroll = ttk.Scrollbar(body, orient="vertical", command=panel_canvas.yview)
+        panel = ttk.Frame(panel_canvas)
+        panel_window = panel_canvas.create_window((0, 0), window=panel, anchor="nw")
+        panel.bind(
+            "<Configure>",
+            lambda _event: panel_canvas.configure(scrollregion=panel_canvas.bbox("all")),
+        )
+        panel_canvas.bind(
+            "<Configure>",
+            lambda event: panel_canvas.itemconfigure(panel_window, width=event.width),
+        )
+
+        def on_mousewheel(event):
+            if event.num == 4 or event.delta > 0:
+                panel_canvas.yview_scroll(-1, "units")
+            elif event.num == 5 or event.delta < 0:
+                panel_canvas.yview_scroll(1, "units")
+
+        panel_canvas.bind("<Enter>", lambda _e: panel_canvas.bind_all("<MouseWheel>", on_mousewheel))
+        panel_canvas.bind("<Leave>", lambda _e: panel_canvas.unbind_all("<MouseWheel>"))
+        panel_canvas.bind("<Button-4>", on_mousewheel)
+        panel_canvas.bind("<Button-5>", on_mousewheel)
+
+        panel_canvas.pack(side="left", fill="y", padx=(0, 5))
+        panel_scroll.pack(side="left", fill="y")
+        panel_canvas.configure(yscrollcommand=panel_scroll.set)
         for title, actions in GROUPS:
             ttk.Label(panel, text=title, font=("Segoe UI", 10, "bold")).pack(
                 anchor="w", pady=(10, 2)
