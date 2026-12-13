@@ -65,7 +65,17 @@ sudo ./linux-doctor.sh --action status
 sudo ./linux-doctor.sh --action apt-clean --yes
 ```
 
-Verfügbare Aktionen: `status`, `apt-update`, `apt-clean`, `autoremove`, `purge-configs`, `old-kernels`, `journal`, `user-cache`, `fix-broken`, `services`, `upgrade`, `maintenance`.
+Verfügbare Aktionen: `status`, `apt-update`, `apt-clean`, `autoremove`, `purge-configs`, `old-kernels`, `journal`, `user-cache`, `tmp-clean`, `trash`, `browser-clean`, `flatpak-clean`, `snap-clean`, `fix-broken`, `services`, `upgrade`, `maintenance`.
+
+### Tiefenreinigung
+
+- **Temporäre Dateien:** löscht Dateien in `/tmp` und `/var/tmp`, die älter als 3 Tage sind (laufende Prozesse bleiben unberührt)
+- **Papierkorb:** leert den Papierkorb des angemeldeten Nutzers
+- **Browser-Daten:** leert die Caches von Firefox, Chrome, Chromium und Edge; **Cookies werden nur nach separater Bestätigung gelöscht** und nur, wenn alle Browser geschlossen sind – danach sind alle Logins abgemeldet
+- **Flatpak:** entfernt ungenutzte Runtimes und Erweiterungen
+- **Snap:** entfernt alte, deaktivierte Snap-Revisionen und begrenzt die Aufbewahrung auf 2 Versionen
+
+Der **Wartungslauf** umfasst auch `/tmp` und Papierkorb; Browser-Daten, Flatpak und Snap sind bewusst nicht Teil davon.
 
 ## Voraussetzungen
 

@@ -4,7 +4,7 @@
 #
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 DRY_RUN=false
 ASSUME_YES=false
 ACTION=""
@@ -33,8 +33,9 @@ Optionen:
 
 Aktionen für --action:
   status | apt-update | apt-clean | autoremove | purge-configs |
-  old-kernels | journal | user-cache | fix-broken | services |
-  upgrade | maintenance
+  old-kernels | journal | user-cache | tmp-clean | trash |
+  browser-clean | flatpak-clean | snap-clean | fix-broken |
+  services | upgrade | maintenance
 
 Ohne Optionen startet das interaktive Menü.
 EOF
@@ -285,16 +286,26 @@ action_journal() {
   fi
 }
 
-action_user_cache() {
-  step "Nutzer-Caches und Thumbnails leeren"
-  local user home
+resolve_user_home() {
+  local user
   user="${SUDO_USER:-}"
   if [[ -z "${user}" && -n "${PKEXEC_UID:-}" ]]; then
     user=$(getent passwd "${PKEXEC_UID}" | cut -d: -f1)
   fi
-  user="${user:-$USER}"
+  user="${user:-$(id -un)}"
+  local home
   home=$(getent passwd "${user}" | cut -d: -f6)
   if [[ ! -d "${home}" ]]; then home="${HOME}"; fi
+  printf '%s\n%s\n' "${user}" "${home}"
+}
+
+action_user_cache() {
+  step "Nutzer-Caches und Thumbnails leeren"
+  local user home
+  {
+    read -r user
+    read -r home
+  } < <(resolve_user_home)
   log "  Nutzer: ${user} (${home})"
   du -sh "${home}/.thumbnails" "${home}/.cache/thumbnails" 2>/dev/null | sed 's/^/  /' | tee -a "${LOG_FILE}" || true
   log "  ~/.cache gesamt: $(du -sh "${home}/.cache" 2>/dev/null | cut -f1)"
@@ -307,6 +318,131 @@ action_user_cache() {
       find "${home}/.cache" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
     fi
     ok "Nutzer-Caches geleert"
+  fi
+}
+
+action_tmp() {
+  step "Temporäre Dateien bereinigen (/tmp, /var/tmp)"
+  du -sh /tmp /var/tmp 2>/dev/null | sed 's/^/  /' | tee -a "${LOG_FILE}" || true
+  if confirm; then
+    if ${DRY_RUN}; then
+      log "  ${CYAN}[DRY-RUN]${NC} Dateien in /tmp und /var/tmp löschen, die älter als 3 Tage sind"
+    else
+      find /tmp -mindepth 1 -maxdepth 1 ! -name 'linux-doctor-*' -mtime +3 -exec rm -rf {} + 2>/dev/null || true
+      find /var/tmp -mindepth 1 -maxdepth 1 -mtime +3 -exec rm -rf {} + 2>/dev/null || true
+    fi
+    ok "Temporäre Dateien gelöscht (älter als 3 Tage; laufende Prozesse bleiben unberührt)"
+  fi
+}
+
+action_trash() {
+  step "Papierkorb leeren"
+  local user home trash
+  {
+    read -r user
+    read -r home
+  } < <(resolve_user_home)
+  trash="${home}/.local/share/Trash"
+  if [[ ! -d "${trash}/files" ]] || [[ -z "$(ls -A "${trash}/files" 2>/dev/null)" ]]; then
+    ok "Papierkorb ist leer"
+    return 0
+  fi
+  log "  Papierkorb-Größe: $(du -sh "${trash}" 2>/dev/null | cut -f1)"
+  if confirm; then
+    if ${DRY_RUN}; then
+      log "  ${CYAN}[DRY-RUN]${NC} Papierkorb von ${user} leeren"
+    else
+      find "${trash}/files" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+      find "${trash}/info" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    fi
+    ok "Papierkorb geleert"
+  fi
+}
+
+action_browser() {
+  step "Browser-Daten bereinigen"
+  local user home
+  {
+    read -r user
+    read -r home
+  } < <(resolve_user_home)
+  local -a cache_dirs=()
+  local dir
+  for dir in "${home}/.cache/mozilla" "${home}/.cache/google-chrome" "${home}/.cache/chromium" "${home}/.cache/microsoft-edge" "${home}/.cache/thunderbird"; do
+    if [[ -d "${dir}" ]]; then cache_dirs+=("${dir}"); fi
+  done
+  if (( ${#cache_dirs[@]} == 0 )); then
+    ok "Keine Browser-Caches gefunden"
+    return 0
+  fi
+  du -sh "${cache_dirs[@]}" 2>/dev/null | sed 's/^/    /' | tee -a "${LOG_FILE}" || true
+  if confirm; then
+    if ${DRY_RUN}; then
+      log "  ${CYAN}[DRY-RUN]${NC} Browser-Caches von ${user} leeren"
+    else
+      for dir in "${cache_dirs[@]}"; do
+        find "${dir}" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+      done
+    fi
+    ok "Browser-Caches geleert"
+  fi
+
+  local running
+  running=$(pgrep -u "${user}" -f 'firefox|thunderbird|chrome|chromium|edge' 2>/dev/null | wc -l || true)
+  if (( running > 0 )); then
+    warn "Browser/E-Mail laufen gerade – Cookies werden NICHT gelöscht (erst alle schließen)"
+    return 0
+  fi
+  warn "Cookies löschen bedeutet: alle Logins in Firefox, Chrome, Chromium und Edge gehen verloren."
+  if ! confirm; then
+    log "  Cookies behalten"
+    return 0
+  fi
+  if ${DRY_RUN}; then
+    find "${home}/.mozilla/firefox" "${home}/.config/google-chrome" "${home}/.config/chromium" "${home}/.config/microsoft-edge" -maxdepth 3 \( -name 'cookies.sqlite*' -o -name 'Cookies*' \) 2>/dev/null | sed 's/^/    [würde löschen] /' | tee -a "${LOG_FILE}" || true
+    log "  ${CYAN}[DRY-RUN]${NC} Cookies löschen"
+    return 0
+  fi
+  find "${home}/.mozilla/firefox" -maxdepth 2 -name 'cookies.sqlite*' -delete 2>/dev/null || true
+  find "${home}/.config/google-chrome" "${home}/.config/chromium" "${home}/.config/microsoft-edge" -maxdepth 3 -name 'Cookies*' -delete 2>/dev/null || true
+  ok "Cookies gelöscht – beim nächsten Browserstart sind alle Logins abgemeldet"
+}
+
+action_flatpak() {
+  step "Flatpak aufräumen"
+  if ! command -v flatpak >/dev/null 2>&1; then
+    ok "Flatpak ist nicht installiert"
+    return 0
+  fi
+  local unused
+  unused=$(flatpak list --unused 2>/dev/null | wc -l || true)
+  log "  Ungenutzte Runtimes/Erweiterungen: ${unused}"
+  if confirm; then
+    run flatpak uninstall --unused -y
+    ok "Flatpak aufgeräumt"
+  fi
+}
+
+action_snap() {
+  step "Snap aufräumen"
+  if ! command -v snap >/dev/null 2>&1; then
+    ok "Snap ist nicht installiert"
+    return 0
+  fi
+  local old
+  old=$(snap list --all 2>/dev/null | awk '/deaktiviert|disabled/ {print $1, $3}' || true)
+  if [[ -z "${old}" ]]; then
+    ok "Keine alten Snap-Revisionen vorhanden"
+    return 0
+  fi
+  warn "Alte, deaktivierte Snap-Revisionen:"
+  echo "${old}" | sed 's/^/    - /' | tee -a "${LOG_FILE}"
+  if confirm; then
+    run snap set system refresh.retain=2
+    echo "${old}" | while read -r name revision; do
+      [[ -n "${name}" ]] && run snap remove "${name}" --revision="${revision}"
+    done
+    ok "Alte Snap-Revisionen entfernt"
   fi
 }
 
@@ -345,6 +481,8 @@ maintenance_run() {
   action_purge_configs
   action_journal
   action_user_cache
+  action_tmp
+  action_trash
   action_status
   log "\n${BOLD}===== Wartungslauf beendet =====${NC}"
   if (( FAILED > 0 )); then
@@ -373,13 +511,20 @@ menu() {
     log "   6) Systemd-Journal kürzen"
     log "   7) Nutzer-Caches & Thumbnails leeren"
     log ""
-    log "  ${BOLD}Reparieren & Aktualisieren${NC}"
-    log "   8) Beschädigte Pakete reparieren"
-    log "   9) Fehlgeschlagene Dienste neu starten"
-    log "  10) Paketquellen aktualisieren (apt update)"
-    log "  11) System aktualisieren (apt upgrade)"
+    log "  ${BOLD}Tiefenreinigung${NC}"
+    log "   8) Temporäre Dateien (/tmp, /var/tmp)"
+    log "   9) Papierkorb leeren"
+    log "  10) Browser-Daten (Cache & Cookies)"
+    log "  11) Flatpak aufräumen"
+    log "  12) Snap aufräumen"
     log ""
-    log "  12) ${BOLD}Wartungslauf: alles der Reihe nach${NC}"
+    log "  ${BOLD}Reparieren & Aktualisieren${NC}"
+    log "  13) Beschädigte Pakete reparieren"
+    log "  14) Fehlgeschlagene Dienste neu starten"
+    log "  15) Paketquellen aktualisieren (apt update)"
+    log "  16) System aktualisieren (apt upgrade)"
+    log ""
+    log "  17) ${BOLD}Wartungslauf: alles der Reihe nach${NC}"
     log "   0) Beenden"
     log ""
     read -r -p "  Auswahl: " choice
@@ -391,11 +536,16 @@ menu() {
       5) action_old_kernels ;;
       6) action_journal ;;
       7) action_user_cache ;;
-      8) action_fix_broken ;;
-      9) action_services ;;
-      10) action_apt_update ;;
-      11) action_upgrade ;;
-      12) maintenance_run ;;
+      8) action_tmp ;;
+      9) action_trash ;;
+      10) action_browser ;;
+      11) action_flatpak ;;
+      12) action_snap ;;
+      13) action_fix_broken ;;
+      14) action_services ;;
+      15) action_apt_update ;;
+      16) action_upgrade ;;
+      17) maintenance_run ;;
       0) log "Protokoll: ${LOG_FILE}"; exit 0 ;;
       *) warn "Ungültige Auswahl" ;;
     esac
@@ -414,6 +564,11 @@ run_action() {
     old-kernels) action_old_kernels ;;
     journal) action_journal ;;
     user-cache) action_user_cache ;;
+    tmp-clean) action_tmp ;;
+    trash) action_trash ;;
+    browser-clean) action_browser ;;
+    flatpak-clean) action_flatpak ;;
+    snap-clean) action_snap ;;
     fix-broken) action_fix_broken ;;
     services) action_services ;;
     upgrade) action_upgrade ;;

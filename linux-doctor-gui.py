@@ -25,6 +25,13 @@ GROUPS = [
         ("Systemd-Journal kürzen", "journal", True),
         ("Nutzer-Caches & Thumbnails leeren", "user-cache", True),
     ]),
+    ("Tiefenreinigung", [
+        ("Temporäre Dateien (/tmp, /var/tmp)", "tmp-clean", True),
+        ("Papierkorb leeren", "trash", True),
+        ("Browser-Daten (Cache & Cookies)", "browser-clean", True),
+        ("Flatpak aufräumen", "flatpak-clean", True),
+        ("Snap aufräumen", "snap-clean", True),
+    ]),
     ("Reparieren & Aktualisieren", [
         ("Beschädigte Pakete reparieren", "fix-broken", True),
         ("Fehlgeschlagene Dienste neu starten", "services", True),
@@ -106,9 +113,14 @@ class LinuxDoctorApp:
         self.log_text.pack(fill="both", expand=True)
 
         self.status_var = tk.StringVar(value="Bereit")
+        bottom = ttk.Frame(self.root)
+        bottom.pack(fill="x", side="bottom")
         ttk.Label(
-            self.root, textvariable=self.status_var, relief="sunken", anchor="w", padding=(6, 3)
-        ).pack(fill="x", side="bottom")
+            bottom, textvariable=self.status_var, relief="sunken", anchor="w", padding=(6, 3)
+        ).pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ttk.Button(bottom, text="✕ Beenden", command=self.on_close).pack(
+            side="right", padx=6, pady=4
+        )
 
     def log(self, text):
         self.log_text.configure(state="normal")
@@ -138,7 +150,15 @@ class LinuxDoctorApp:
             )
             return
         dry_run = self.dry_run_var.get()
-        if needs_confirm and not dry_run and not messagebox.askyesno(
+        if action == "browser-clean" and not dry_run:
+            if not messagebox.askyesno(
+                "Browser-Daten löschen",
+                "Die Caches von Firefox, Chrome, Chromium und Edge werden geleert.\n\n"
+                "Zusätzlich werden Cookies gelöscht, wenn alle Browser geschlossen sind –\n"
+                "dadurch werden Sie auf allen Websites abgemeldet.\n\nFortfahren?",
+            ):
+                return
+        elif needs_confirm and not dry_run and not messagebox.askyesno(
             "Bestätigen",
             f"'{label}' jetzt ausführen?\n\n"
             "Es werden Änderungen am System vorgenommen. "
