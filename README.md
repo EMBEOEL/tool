@@ -71,7 +71,11 @@ Verfügbare Aktionen: `status`, `apt-update`, `apt-clean`, `autoremove`, `purge-
 
 - **Temporäre Dateien:** löscht Dateien in `/tmp` und `/var/tmp`, die älter als 3 Tage sind (laufende Prozesse bleiben unberührt)
 - **Papierkorb:** leert den Papierkorb des angemeldeten Nutzers
-- **Browser-Daten:** leert die Caches von Firefox, Chrome, Chromium und Edge; **Cookies werden nur nach separater Bestätigung gelöscht** und nur, wenn alle Browser geschlossen sind – danach sind alle Logins abgemeldet
+- **Browser-Daten:** Auswahl per Dialog (GUI) bzw. Optionen – Browser (Firefox, Chrome, Chromium, Edge, Thunderbird) und Datentypen (Cache, Cookies) einzeln an-/abwählbar; **Cookies werden nur gelöscht, wenn der jeweilige Browser geschlossen ist** – danach sind alle Logins abgemeldet. Kommandozeile:
+  ```bash
+  sudo ./linux-doctor.sh --action browser-clean --browsers firefox,edge --data cache --yes
+  sudo ./linux-doctor.sh --action browser-clean --dry-run   # listet, was gelöscht würde
+  ```
 - **Flatpak:** entfernt ungenutzte Runtimes und Erweiterungen
 - **Snap:** entfernt alte, deaktivierte Snap-Revisionen und begrenzt die Aufbewahrung auf 2 Versionen
 

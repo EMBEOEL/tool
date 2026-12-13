@@ -165,6 +165,79 @@ class LinuxDoctorApp:
             return ["pkexec", "bash"]
         return ["sudo", "bash"]
 
+    def browser_dialog(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Browser-Daten bereinigen – Auswahl")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text="Browser:", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        browser_choices = [
+            ("Firefox", "firefox"),
+            ("Chrome", "chrome"),
+            ("Chromium", "chromium"),
+            ("Edge", "edge"),
+            ("Thunderbird", "thunderbird"),
+        ]
+        browser_vars = []
+        for label, key in browser_choices:
+            var = tk.BooleanVar(value=True)
+            browser_vars.append((key, var))
+            ttk.Checkbutton(frame, text=label, variable=var).pack(anchor="w", padx=(16, 0))
+
+        ttk.Label(frame, text="Daten:", font=("Segoe UI", 10, "bold")).pack(
+            anchor="w", pady=(10, 0)
+        )
+        cache_var = tk.BooleanVar(value=True)
+        cookies_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frame, text="Cache leeren", variable=cache_var).pack(
+            anchor="w", padx=(16, 0)
+        )
+        ttk.Checkbutton(
+            frame,
+            text="Cookies löschen (alle Logins gehen verloren)",
+            variable=cookies_var,
+        ).pack(anchor="w", padx=(16, 0))
+        ttk.Label(
+            frame,
+            foreground="#a05a00",
+            text="Hinweis: Cookies werden nur entfernt, wenn der jeweilige Browser geschlossen ist.",
+            wraplength=360,
+        ).pack(anchor="w", pady=(8, 0))
+
+        result = {"browsers": None, "data": None}
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(12, 0))
+
+        def confirm():
+            selected = [key for key, var in browser_vars if var.get()]
+            if not selected:
+                messagebox.showinfo(
+                    "Keine Auswahl",
+                    "Bitte mindestens einen Browser auswählen.",
+                    parent=dialog,
+                )
+                return
+            data = []
+            if cache_var.get():
+                data.append("cache")
+            if cookies_var.get():
+                data.append("cookies")
+            result["browsers"] = selected
+            result["data"] = data or ["cache"]
+            dialog.destroy()
+
+        ttk.Button(buttons, text="Abbrechen", command=dialog.destroy).pack(
+            side="right", padx=4
+        )
+        ttk.Button(buttons, text="OK", command=confirm).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.wait_window()
+        return result["browsers"], result["data"]
+
     def run_action(self, action, label, needs_confirm):
         if self.proc and self.proc.poll() is None:
             messagebox.showwarning("Läuft bereits", "Es läuft bereits eine Aktion.")
@@ -175,14 +248,12 @@ class LinuxDoctorApp:
             )
             return
         dry_run = self.dry_run_var.get()
-        if action == "browser-clean" and not dry_run:
-            if not messagebox.askyesno(
-                "Browser-Daten löschen",
-                "Die Caches von Firefox, Chrome, Chromium und Edge werden geleert.\n\n"
-                "Zusätzlich werden Cookies gelöscht, wenn alle Browser geschlossen sind –\n"
-                "dadurch werden Sie auf allen Websites abgemeldet.\n\nFortfahren?",
-            ):
+        extra = []
+        if action == "browser-clean":
+            browsers, data_types = self.browser_dialog()
+            if browsers is None:
                 return
+            extra = ["--browsers", ",".join(browsers), "--data", ",".join(data_types)]
         elif needs_confirm and not dry_run and not messagebox.askyesno(
             "Bestätigen",
             f"'{label}' jetzt ausführen?\n\n"
@@ -191,7 +262,7 @@ class LinuxDoctorApp:
         ):
             return
 
-        command = self.root_command() + [str(SCRIPT), "--action", action, "--yes"]
+        command = self.root_command() + [str(SCRIPT), "--action", action, "--yes"] + extra
         if dry_run:
             command.append("--dry-run")
 
