@@ -4,10 +4,12 @@
 #
 set -euo pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 DRY_RUN=false
 ASSUME_YES=false
 ACTION=""
+BROWSERS=""
+DATA=""
 LOG_FILE=""
 
 RED='\033[0;31m'
@@ -28,6 +30,8 @@ Optionen:
   -y, --yes          Alle Rückfragen automatisch mit Ja beantworten
   -n, --dry-run      Nur anzeigen, was getan würde, ohne Änderungen
       --action NAME  Einzelne Aktion ausführen und beenden (für Skripte/GUI)
+      --browsers L   Browser für browser-clean: firefox,chrome,chromium,edge,thunderbird
+      --data L       Daten für browser-clean: cache,cookies (Standard: beide)
   -v, --version      Version anzeigen
   -h, --help         Diese Hilfe anzeigen
 
@@ -52,6 +56,14 @@ while (("$#")); do
       if (( $# < 2 )); then echo "--action benötigt einen Namen" >&2; usage; exit 1; fi
       ACTION="$2"; ARGS+=("--action" "$2"); shift 2 ;;
     --action=*) ACTION="${1#*=}"; ARGS+=("$1"); shift ;;
+    --browsers)
+      if (( $# < 2 )); then echo "--browsers benötigt eine Liste" >&2; usage; exit 1; fi
+      BROWSERS="$2"; ARGS+=("--browsers" "$2"); shift 2 ;;
+    --browsers=*) BROWSERS="${1#*=}"; ARGS+=("$1"); shift ;;
+    --data)
+      if (( $# < 2 )); then echo "--data benötigt eine Liste" >&2; usage; exit 1; fi
+      DATA="$2"; ARGS+=("--data" "$2"); shift 2 ;;
+    --data=*) DATA="${1#*=}"; ARGS+=("$1"); shift ;;
     *) echo "Unbekannte Option: $1" >&2; usage; exit 1 ;;
   esac
 done
@@ -366,46 +378,93 @@ action_browser() {
     read -r user
     read -r home
   } < <(resolve_user_home)
-  local -a cache_dirs=()
-  local dir
-  for dir in "${home}/.cache/mozilla" "${home}/.cache/google-chrome" "${home}/.cache/chromium" "${home}/.cache/microsoft-edge" "${home}/.cache/thunderbird"; do
-    if [[ -d "${dir}" ]]; then cache_dirs+=("${dir}"); fi
+
+  local -a selected=()
+  IFS=',' read -r -a selected <<< "${BROWSERS:-firefox,chrome,chromium,edge,thunderbird}"
+  local -a data_types=()
+  IFS=',' read -r -a data_types <<< "${DATA:-cache,cookies}"
+
+  has() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+      [[ "${item}" == "${needle}" ]] && return 0
+    done
+    return 1
+  }
+
+  local want_cache=false want_cookies=false item
+  for item in "${data_types[@]}"; do
+    case "${item}" in
+      cache) want_cache=true ;;
+      cookies) want_cookies=true ;;
+    esac
   done
-  if (( ${#cache_dirs[@]} == 0 )); then
-    ok "Keine Browser-Caches gefunden"
-    return 0
-  fi
-  du -sh "${cache_dirs[@]}" 2>/dev/null | sed 's/^/    /' | tee -a "${LOG_FILE}" || true
-  if confirm; then
-    if ${DRY_RUN}; then
-      log "  ${CYAN}[DRY-RUN]${NC} Browser-Caches von ${user} leeren"
-    else
-      for dir in "${cache_dirs[@]}"; do
-        find "${dir}" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
-      done
-    fi
-    ok "Browser-Caches geleert"
+  if ! ${want_cache} && ! ${want_cookies}; then
+    want_cache=true
   fi
 
-  local running
-  running=$(pgrep -u "${user}" -f 'firefox|thunderbird|chrome|chromium|edge' 2>/dev/null | wc -l || true)
-  if (( running > 0 )); then
-    warn "Browser/E-Mail laufen gerade – Cookies werden NICHT gelöscht (erst alle schließen)"
+  if ${want_cache}; then
+    local -a cache_dirs=()
+    local dir
+    for dir in "${home}/.cache/mozilla" "${home}/.cache/google-chrome" "${home}/.cache/chromium" "${home}/.cache/microsoft-edge" "${home}/.cache/thunderbird"; do
+      case "$(basename "${dir}")" in
+        mozilla) if [[ -d "${dir}" ]] && has firefox "${selected[@]}"; then cache_dirs+=("${dir}"); fi ;;
+        google-chrome) if [[ -d "${dir}" ]] && has chrome "${selected[@]}"; then cache_dirs+=("${dir}"); fi ;;
+        chromium) if [[ -d "${dir}" ]] && has chromium "${selected[@]}"; then cache_dirs+=("${dir}"); fi ;;
+        microsoft-edge) if [[ -d "${dir}" ]] && has edge "${selected[@]}"; then cache_dirs+=("${dir}"); fi ;;
+        thunderbird) if [[ -d "${dir}" ]] && has thunderbird "${selected[@]}"; then cache_dirs+=("${dir}"); fi ;;
+      esac
+    done
+    if (( ${#cache_dirs[@]} > 0 )); then
+      du -sh "${cache_dirs[@]}" 2>/dev/null | sed 's/^/    /' | tee -a "${LOG_FILE}" || true
+      if confirm; then
+        if ${DRY_RUN}; then
+          log "  ${CYAN}[DRY-RUN]${NC} Browser-Caches von ${user} leeren"
+        else
+          for dir in "${cache_dirs[@]}"; do
+            find "${dir}" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+          done
+        fi
+        ok "Browser-Caches geleert"
+      fi
+    else
+      ok "Keine Caches der gewählten Browser gefunden"
+    fi
+  fi
+
+  if ! ${want_cookies}; then
     return 0
   fi
-  warn "Cookies löschen bedeutet: alle Logins in Firefox, Chrome, Chromium und Edge gehen verloren."
+  warn "Cookies löschen bedeutet: alle Logins im jeweiligen Browser gehen verloren."
   if ! confirm; then
     log "  Cookies behalten"
     return 0
   fi
-  if ${DRY_RUN}; then
-    find "${home}/.mozilla/firefox" "${home}/.config/google-chrome" "${home}/.config/chromium" "${home}/.config/microsoft-edge" -maxdepth 3 \( -name 'cookies.sqlite*' -o -name 'Cookies*' \) 2>/dev/null | sed 's/^/    [würde löschen] /' | tee -a "${LOG_FILE}" || true
-    log "  ${CYAN}[DRY-RUN]${NC} Cookies löschen"
-    return 0
-  fi
-  find "${home}/.mozilla/firefox" -maxdepth 2 -name 'cookies.sqlite*' -delete 2>/dev/null || true
-  find "${home}/.config/google-chrome" "${home}/.config/chromium" "${home}/.config/microsoft-edge" -maxdepth 3 -name 'Cookies*' -delete 2>/dev/null || true
-  ok "Cookies gelöscht – beim nächsten Browserstart sind alle Logins abgemeldet"
+  local running_pattern base cookie_name
+  for item in "${selected[@]}"; do
+    case "${item}" in
+      firefox) running_pattern='firefox'; base="${home}/.mozilla/firefox"; cookie_name='cookies.sqlite*' ;;
+      chrome) running_pattern='google-chrome|chrome'; base="${home}/.config/google-chrome"; cookie_name='Cookies*' ;;
+      chromium) running_pattern='chromium'; base="${home}/.config/chromium"; cookie_name='Cookies*' ;;
+      edge) running_pattern='microsoft-edge|msedge'; base="${home}/.config/microsoft-edge"; cookie_name='Cookies*' ;;
+      *) continue ;;
+    esac
+    if [[ ! -d "${base}" ]]; then
+      continue
+    fi
+    if pgrep -u "${user}" -f "${running_pattern}" >/dev/null 2>&1; then
+      warn "${item} läuft gerade – Cookies bleiben erhalten (erst schließen)"
+      continue
+    fi
+    if ${DRY_RUN}; then
+      find "${base}" -maxdepth 3 -name "${cookie_name}" 2>/dev/null | sed 's/^/    [würde löschen] /' | tee -a "${LOG_FILE}" || true
+    else
+      find "${base}" -maxdepth 3 -name "${cookie_name}" -delete 2>/dev/null || true
+    fi
+  done
+  ok "Cookie-Bereinigung abgeschlossen – Logins in verarbeiteten Browsern sind abgemeldet"
 }
 
 action_flatpak() {
