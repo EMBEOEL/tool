@@ -30,7 +30,8 @@ cd tool
 
 - Ohne `sudo` wird benutzerweit nach `~/.local` installiert (Menüeintrag inklusive)
 - Mit `sudo ./install.sh` systemweit nach `/usr/local`
-- Deinstallation: `./install.sh --uninstall`
+- **Eigener Speicherort:** `./install.sh --dir ~/doctor` – die App landet dann im gewählten Ordner (sichtbar im Home-Verzeichnis), Menüeintrag und Update-Button funktionieren genauso
+- Deinstallation: `./install.sh --uninstall` (eigenen Ordner wählbarer Installationen löscht es nicht – das bleibt dir überlassen)
 
 ## Nutzung
 
