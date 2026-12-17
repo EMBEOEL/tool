@@ -6,6 +6,7 @@ set -euo pipefail
 
 REPO_URL="${LINUX_DOCTOR_REPO_URL:-https://github.com/EMBEOEL/tool.git}"
 NAME="linux-doctor"
+CUSTOM_DEST=""
 
 if [[ ${EUID} -eq 0 ]]; then
   DEST="/usr/local/lib/${NAME}"
@@ -21,14 +22,46 @@ else
   MODE="benutzerweit (ohne Root)"
 fi
 
+while (("$#")); do
+  case "$1" in
+    --dir)
+      if (( $# < 2 )); then echo "--dir benötigt einen Pfad" >&2; exit 1; fi
+      CUSTOM_DEST="$2"; shift 2 ;;
+    --dir=*) CUSTOM_DEST="${1#*=}"; shift ;;
+    *) break ;;
+  esac
+done
+
 SRC="$(cd "$(dirname "$0")" && pwd)"
 
+if [[ -n "${CUSTOM_DEST}" ]]; then
+  DEST="${CUSTOM_DEST/#\~/$HOME}"
+  mkdir -p "${DEST}"
+  DEST="$(cd "${DEST}" && pwd)"
+  MODE="benutzerweit, eigener Ordner: ${DEST}"
+fi
+
+detect_dest() {
+  local wrapper="${BIN_DIR}/${NAME}-gui"
+  if [[ -f "${wrapper}" ]]; then
+    DEST=$(sed -n 's/^exec python3 "\(.*\)\/linux-doctor-gui.py.*/\1/p' "${wrapper}")
+  fi
+}
+
 uninstall() {
+  detect_dest
   rm -f "${BIN_DIR}/${NAME}" "${BIN_DIR}/${NAME}-gui" \
         "${APP_DIR}/${NAME}.desktop" "${ICON_DIR}/linux-doctor.svg"
-  rm -rf "${DEST}"
+  if [[ -n "${DEST}" && -f "${DEST}/linux-doctor.sh" \
+        && "${DEST}" == "${HOME}/.local/share/${NAME}" ]] \
+     || [[ -n "${DEST}" && "${DEST}" == "/usr/local/lib/${NAME}" ]]; then
+    rm -rf "${DEST}"
+    echo "App-Ordner entfernt: ${DEST}"
+  elif [[ -n "${DEST}" ]]; then
+    echo "App-Ordner ${DEST} wurde NICHT gelöscht (eigener Ordner – bei Bedarf manuell entfernen)."
+  fi
   update-desktop-database "${APP_DIR}" 2>/dev/null || true
-  echo "Linux Doctor wurde entfernt."
+  echo "Linux Doctor wurde entfernt (Menüeintrag und Befehle)."
 }
 
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "-u" ]]; then
@@ -40,8 +73,9 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<EOF
 install.sh – Linux Doctor installieren
 
-  ./install.sh              Installation (systemweit mit sudo, sonst benutzerweit)
-  ./install.sh --uninstall  Deinstallation
+  ./install.sh                    Installation (systemweit mit sudo, sonst benutzerweit)
+  ./install.sh --dir ~/doctor     Installation in einen eigenen Ordner
+  ./install.sh --uninstall        Deinstallation
 EOF
   exit 0
 fi
@@ -95,6 +129,7 @@ gtk-update-icon-cache -f -t "$(dirname "$(dirname "${ICON_DIR}")")" 2>/dev/null 
 cat <<EOF
 
 ✔ Fertig. Linux Doctor wurde installiert:
+  - Speicherort:    ${DEST}
   - Anwendungsmenü: „Linux Doctor" (unter System/ Zubehör)
   - Kommandozeile:  ${BIN_DIR}/${NAME} bzw. ${BIN_DIR}/${NAME}-gui
 EOF
